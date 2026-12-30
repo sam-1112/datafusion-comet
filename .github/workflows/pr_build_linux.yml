@@ -728,6 +728,51 @@ jobs:
             -DwildcardSuites=org.apache.spark.sql.comet.LanceScanSuite \
             -Dtest=LanceScanSuite -Dsurefire.failIfNoSpecifiedTests=false
 
+  linux-test-iceberg-s3:
+    needs: build-native
+    if: ${{ !inputs.cache-refresh-only && inputs.profiles != 'nightly' }}
+    name: Spark 4.1, JDK 17 [Iceberg MinIO]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 17
+
+      - uses: ./.github/actions/maven-bootstrap
+
+      - uses: ./.github/actions/download-artifact-retry
+        with:
+          name: native-lib-linux
+          path: native/target/release/
+
+      - name: Run Iceberg MinIO tests
+        uses: ./.github/actions/java-test
+        with:
+          artifact_name: iceberg-minio-${{ github.run_id }}-${{ github.run_number }}-${{ github.run_attempt }}
+          suites: |
+            org.apache.comet.IcebergReadFromS3Suite
+            org.apache.comet.CometIcebergWriteToS3Suite
+          maven_opts: -Pspark-4.1 -Dtest=none
+          upload-test-reports: true
+          skip-native-build: true
+
+      - name: Verify both MinIO suites ran
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path('spark/target/surefire-reports')
+          for suite in ('IcebergReadFromS3Suite', 'CometIcebergWriteToS3Suite'):
+              cases = ET.parse(reports / f'TEST-org.apache.comet.{suite}.xml').findall('testcase')
+              if not cases or any(case.find('skipped') is not None for case in cases):
+                  raise SystemExit(f'{suite}: expected all MinIO cases to run')
+          PY
+
   # TPC-H correctness test - verifies benchmark queries produce correct results.
   # Runs in cache-refresh-only mode for its two cache entries: the SF=1 dataset,
   # which is expensive to regenerate, and main's shared `java-maven` entry. Only
